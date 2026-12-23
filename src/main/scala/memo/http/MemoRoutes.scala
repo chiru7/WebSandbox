@@ -37,10 +37,9 @@ final class MemoRoutes(router: ActorRef[MemoCommandRouter.Command], readModel: M
           get {
             parameters("lat".optional, "lng".optional, "radius".optional) { (lat, lng, radius) =>
               validated(nearbyInput(lat, lng, radius)) { case (center, searchRadius) =>
-                val memos = readModel.nearby(center, searchRadius).map { case (view, distance) =>
-                  NearbyMemoResponse.from(view, distance)
+                onSuccess(readModel.nearby(center, searchRadius)) { found =>
+                  complete(NearbyResponse(found.map { case (view, distance) => NearbyMemoResponse.from(view, distance) }))
                 }
-                complete(NearbyResponse(memos))
               }
             }
           }
@@ -48,7 +47,7 @@ final class MemoRoutes(router: ActorRef[MemoCommandRouter.Command], readModel: M
         path(Segment) { id =>
           concat(
             get {
-              readModel.get(id) match {
+              onSuccess(readModel.get(id)) {
                 case Some(view) => complete(MemoResponse.from(view))
                 case None       => complete(StatusCodes.NotFound, ErrorResponse("memo not found"))
               }

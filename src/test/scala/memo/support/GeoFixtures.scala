@@ -16,6 +16,22 @@ object GeoFixtures {
   def northOf(origin: Coordinates, meters: Double): Coordinates =
     coords(origin.latitude + math.toDegrees(meters / EarthRadiusMeters), origin.longitude)
 
+  /** origin から方位 bearingDegrees（北が 0、東が 90）へ、球面上でおよそ meters メートル進んだ地点。経度は -180〜180 に収める。 */
+  def destination(origin: Coordinates, bearingDegrees: Double, meters: Double): Coordinates = {
+    val angular = meters / EarthRadiusMeters
+    val bearing = math.toRadians(bearingDegrees)
+    val latitude1 = math.toRadians(origin.latitude)
+    val latitude2 = math.asin(
+      math.sin(latitude1) * math.cos(angular) + math.cos(latitude1) * math.sin(angular) * math.cos(bearing)
+    )
+    val deltaLongitude = math.atan2(
+      math.sin(bearing) * math.sin(angular) * math.cos(latitude1),
+      math.cos(angular) - math.sin(latitude1) * math.sin(latitude2)
+    )
+    val longitude = ((origin.longitude + math.toDegrees(deltaLongitude) + 540.0) % 360.0) - 180.0
+    coords(math.toDegrees(latitude2).max(-90.0).min(90.0), longitude)
+  }
+
   /**
    * 「半径ちょうど」の境界ケース。中心 P、P から北へおよそ meters の地点 D、
    * Haversine.distanceMeters(P, D) の値そのもの（境界の半径）を返す。
