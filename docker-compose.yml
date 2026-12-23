@@ -1,0 +1,15 @@
+# ローカルで動かすときの PostgreSQL。DB 名・ユーザー・パスワード・ポートは application.conf の memo.db の既定値と同じ
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: memo
+      POSTGRES_USER: memo
+      POSTGRES_PASSWORD: memo
+    ports:
+      - "5432:5432"
+    volumes:
+      - memo-postgres-data:/var/lib/postgresql/data
+
+volumes:
+  memo-postgres-data:

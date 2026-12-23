@@ -2,17 +2,18 @@ package com.sandbox.chiru
 package memo.http
 
 import com.sandbox.chiru.memo.command.MemoCommandRouter
+import com.sandbox.chiru.memo.db.MemoDatabase
 import com.sandbox.chiru.memo.domain.{Coordinates, Haversine}
 import com.sandbox.chiru.memo.http.MemoHttpTestSupport.*
 import com.sandbox.chiru.memo.query.{MemoProjection, MemoReadModel}
 import com.sandbox.chiru.memo.support.GeoFixtures.{boundaryCase, coords, northOf}
+import com.sandbox.chiru.memo.support.PostgresTestContainer
 import com.typesafe.config.Config
 import org.apache.pekko.actor.typed.ActorSystem as TypedActorSystem
 import org.apache.pekko.actor.typed.scaladsl.adapter.*
 import org.apache.pekko.http.scaladsl.model.{ContentTypes, HttpEntity, StatusCodes}
 import org.apache.pekko.http.scaladsl.server.Route
 import org.apache.pekko.http.scaladsl.testkit.{RouteTestTimeout, ScalatestRouteTest}
-import org.apache.pekko.persistence.testkit.scaladsl.PersistenceTestKit
 import org.apache.pekko.util.Timeout
 import org.scalatest.concurrent.Eventually
 import org.scalatest.matchers.should.Matchers
@@ -25,18 +26,28 @@ import scala.concurrent.duration.*
 
 class MemoRoutesSpec extends AnyWordSpec with Matchers with ScalatestRouteTest with Eventually {
 
-  override def testConfig: Config = persistenceConfig
+  // RouteTest は初期化の途中で testConfig を読むので、コンテナとデータベースは lazy val で用意する
+  private lazy val container = PostgresTestContainer.start()
+  private lazy val database = container.freshDatabase()
+
+  override def testConfig: Config = database.appConfig
+
+  override protected def afterAll(): Unit =
+    try super.afterAll()
+    finally container.close()
 
   override implicit def patienceConfig: PatienceConfig =
-    PatienceConfig(timeout = Span(5, Seconds), interval = Span(50, Millis))
+    PatienceConfig(timeout = Span(10, Seconds), interval = Span(50, Millis))
 
   given RouteTestTimeout = RouteTestTimeout(5.seconds)
 
   private given typedSystem: TypedActorSystem[?] = system.toTyped
 
-  private val readModel = new MemoReadModel()
+  private val dataSource = database.dataSource
+  MemoDatabase.createSchema(dataSource)
+  private val readModel = new MemoReadModel(dataSource)
   private val router = system.spawn(MemoCommandRouter(fixedClock), "memo-router")
-  system.spawn(MemoProjection(readModel), "memo-projection")
+  system.spawn(MemoProjection(readModel, dataSource), "memo-projection")
   // 本番の Http().newServerAt(...).bind と同じく、拒否（rejection）を既定の処理で応答に変換した状態で検証する
   private val route: Route = Route.seal(new MemoRoutes(router, readModel, Timeout(3.seconds)).route)
 
@@ -97,7 +108,7 @@ class MemoRoutesSpec extends AnyWordSpec with Matchers with ScalatestRouteTest w
   private def nearbyAround(p: Coordinates, extra: String): Seq[(String, Double)] =
     nearby(s"lat=${p.latitude}&lng=${p.longitude}$extra")
 
-  private def journalOf(id: String): Seq[Any] = PersistenceTestKit(system).persistedInStorage(s"Memo|$id")
+  private def journalOf(id: String): Long = database.journalCount(s"Memo|$id")
 
   private def assertNoIdInBody(body: String, knownIds: String*): Unit = {
     jsonKeys(body).foreach(keys => keys should not contain "id")
@@ -190,7 +201,7 @@ class MemoRoutesSpec extends AnyWordSpec with Matchers with ScalatestRouteTest w
         assertNoIdInBody(responseAs[String], m)
       }
 
-      journalOf(m) should have size 1
+      journalOf(m) shouldBe 1
       awaitReflected(m).fields("content") shouldBe JsString("a")
     }
 
@@ -200,7 +211,7 @@ class MemoRoutesSpec extends AnyWordSpec with Matchers with ScalatestRouteTest w
         status shouldBe StatusCodes.NotFound
         assertNoIdInBody(responseAs[String], id)
       }
-      journalOf(id) shouldBe empty
+      journalOf(id) shouldBe 0
     }
 
     "削除済みのメモへの更新は 404 を返し、イベントを記録しない" in {
@@ -211,7 +222,7 @@ class MemoRoutesSpec extends AnyWordSpec with Matchers with ScalatestRouteTest w
         status shouldBe StatusCodes.NotFound
         assertNoIdInBody(responseAs[String], m)
       }
-      journalOf(m) should have size 2
+      journalOf(m) shouldBe 2
     }
 
     "UUID の形式でない id への更新は 404 を返す" in {
@@ -226,7 +237,7 @@ class MemoRoutesSpec extends AnyWordSpec with Matchers with ScalatestRouteTest w
       Put(s"/memos/$m", json()) ~> route ~> check {
         status shouldBe StatusCodes.BadRequest
       }
-      journalOf(m) should have size 1
+      journalOf(m) shouldBe 1
     }
 
     "作成済みのメモに壊れた JSON を送ると 400 を返し、イベントを記録しない" in {
@@ -235,7 +246,7 @@ class MemoRoutesSpec extends AnyWordSpec with Matchers with ScalatestRouteTest w
       Put(s"/memos/$m", HttpEntity(ContentTypes.`application/json`, """{"content": """)) ~> route ~> check {
         status shouldBe StatusCodes.BadRequest
       }
-      journalOf(m) should have size 1
+      journalOf(m) shouldBe 1
     }
   }
 
@@ -264,7 +275,7 @@ class MemoRoutesSpec extends AnyWordSpec with Matchers with ScalatestRouteTest w
         status shouldBe StatusCodes.NotFound
         assertNoIdInBody(responseAs[String], id)
       }
-      journalOf(id) shouldBe empty
+      journalOf(id) shouldBe 0
     }
 
     "削除済みのメモの削除は 404 を返し、イベントを記録しない" in {
@@ -275,7 +286,7 @@ class MemoRoutesSpec extends AnyWordSpec with Matchers with ScalatestRouteTest w
         status shouldBe StatusCodes.NotFound
         assertNoIdInBody(responseAs[String], m)
       }
-      journalOf(m) should have size 2
+      journalOf(m) shouldBe 2
     }
 
     "UUID の形式でない id の削除は 404 を返す" in {

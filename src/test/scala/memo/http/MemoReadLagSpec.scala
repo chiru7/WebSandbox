@@ -2,8 +2,10 @@ package com.sandbox.chiru
 package memo.http
 
 import com.sandbox.chiru.memo.command.MemoCommandRouter
+import com.sandbox.chiru.memo.db.MemoDatabase
 import com.sandbox.chiru.memo.http.MemoHttpTestSupport.*
 import com.sandbox.chiru.memo.query.{MemoProjection, MemoReadModel}
+import com.sandbox.chiru.memo.support.PostgresTestContainer
 import com.typesafe.config.Config
 import org.apache.pekko.actor.typed.ActorSystem as TypedActorSystem
 import org.apache.pekko.actor.typed.scaladsl.adapter.*
@@ -20,21 +22,31 @@ import spray.json.*
 import scala.concurrent.duration.*
 
 /**
- * 反映前の GET と反映後の GET を、同じ ActorSystem・Journal・Read Model・Route の上で続けて観測する。
+ * 反映前の GET と反映後の GET を、同じ ActorSystem・PostgreSQL の Journal と Read Model・Route の上で続けて観測する。
  * 「まだ反映されていない」状態を確実に作るため、Projection は最初の GET の後に起動する。
  */
 class MemoReadLagSpec extends AnyWordSpec with Matchers with ScalatestRouteTest with Eventually {
 
-  override def testConfig: Config = persistenceConfig
+  // RouteTest は初期化の途中で testConfig を読むので、コンテナとデータベースは lazy val で用意する
+  private lazy val container = PostgresTestContainer.start()
+  private lazy val database = container.freshDatabase()
+
+  override def testConfig: Config = database.appConfig
+
+  override protected def afterAll(): Unit =
+    try super.afterAll()
+    finally container.close()
 
   override implicit def patienceConfig: PatienceConfig =
-    PatienceConfig(timeout = Span(5, Seconds), interval = Span(50, Millis))
+    PatienceConfig(timeout = Span(10, Seconds), interval = Span(50, Millis))
 
   given RouteTestTimeout = RouteTestTimeout(5.seconds)
 
   private given typedSystem: TypedActorSystem[?] = system.toTyped
 
-  private val readModel = new MemoReadModel()
+  private val dataSource = database.dataSource
+  MemoDatabase.createSchema(dataSource)
+  private val readModel = new MemoReadModel(dataSource)
   private val router = system.spawn(MemoCommandRouter(fixedClock), "memo-router")
   private val route: Route = Route.seal(new MemoRoutes(router, readModel, Timeout(3.seconds)).route)
 
@@ -52,7 +64,7 @@ class MemoReadLagSpec extends AnyWordSpec with Matchers with ScalatestRouteTest 
         status shouldBe StatusCodes.NotFound
       }
 
-      system.spawn(MemoProjection(readModel), "memo-projection")
+      system.spawn(MemoProjection(readModel, dataSource), "memo-projection")
 
       eventually {
         Get(s"/memos/$id") ~> route ~> check {
